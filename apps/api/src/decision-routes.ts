@@ -15,6 +15,7 @@ import { json, operatorSessionFor, type WithSession } from "./record-routes.js"
 import { listChanges, type WordPressChange } from "./wordpress.js"
 import { listWebflowChanges, type WebflowChange } from "./webflow.js"
 import { listActions, type AccountAction } from "./account-actions.js"
+import { openRequests } from "./connection-requests.js"
 
 /** The agent message that put a decision in the inbox: who sent it, from which
  * chat, and its text with any diagrams or generated views, so the inbox can
@@ -30,6 +31,7 @@ export type DecisionItem =
   | { readonly type: "WORDPRESS_CHANGE"; readonly business: { readonly id: string; readonly name: string }; readonly createdAt: string; readonly conversationId?: string; readonly agent?: DecisionAgent; readonly change: WordPressChange }
   | { readonly type: "WEBFLOW_CHANGE"; readonly business: { readonly id: string; readonly name: string }; readonly createdAt: string; readonly conversationId?: string; readonly agent?: DecisionAgent; readonly change: WebflowChange }
   | { readonly type: "GITHUB_CHANGE"; readonly business: { readonly id: string; readonly name: string }; readonly createdAt: string; readonly conversationId?: string; readonly agent?: DecisionAgent; readonly change: ExecutionOperation & { readonly initiative: string | null } }
+  | { readonly type: "CONNECTION_REQUEST"; readonly business: { readonly id: string; readonly name: string }; readonly createdAt: string; readonly conversationId?: string; readonly agent?: DecisionAgent; readonly request: { readonly id: string; readonly channel: string; readonly name: string; readonly purpose: string; readonly key: { readonly how: string; readonly url: string; readonly example: string } | null } }
   | { readonly type: "ACCOUNT_ACTION"; readonly business: { readonly id: string; readonly name: string }; readonly createdAt: string; readonly conversationId?: string; readonly agent?: DecisionAgent; readonly action: AccountAction }
 
 export const pendingDecisions = (accountId: string, userId: string) => Effect.gen(function*() {
@@ -47,6 +49,7 @@ export const pendingDecisions = (accountId: string, userId: string) => Effect.ge
     const reviews = yield* pendingCampaignReviews(accountId, b.id)
     const strategies = yield* pendingStrategies(accountId, b.id)
     const actions = yield* listActions(accountId, b.id, "PROPOSED")
+    const connections = yield* openRequests(accountId, b.id)
     // Code-repository changes waiting on review; none when execution isn't configured or the business has no record yet.
     const execution = yield* Effect.serviceOption(GrowthExecutionRepository)
     const github = execution._tag === "Some"
@@ -62,6 +65,7 @@ export const pendingDecisions = (accountId: string, userId: string) => Effect.ge
       ...changes.map((change): DecisionItem => ({ type: "WORDPRESS_CHANGE", business, createdAt: change.createdAt, change })),
       ...webflow.map((change): DecisionItem => ({ type: "WEBFLOW_CHANGE", business, createdAt: change.createdAt, change })),
       ...actions.map((action): DecisionItem => ({ type: "ACCOUNT_ACTION", business, createdAt: action.createdAt, action })),
+      ...connections.map(({ createdAt, ...request }): DecisionItem => ({ type: "CONNECTION_REQUEST", business, createdAt, request })),
       ...github.map((change): DecisionItem => ({ type: "GITHUB_CHANGE", business, createdAt: change.createdAt, change: { ...change, initiative: titles.get(change.opportunityId) ?? null } })),
     ]
   }), { concurrency: 4 })
@@ -93,6 +97,7 @@ export const pendingDecisions = (accountId: string, userId: string) => Effect.ge
       : item.type === "AGENT_PROPOSAL" ? ["proposalId", item.proposal.id]
       : item.type === "GROWTH_OPPORTUNITY" ? ["opportunityId", item.opportunity.id]
       : item.type === "ACCOUNT_ACTION" ? ["accountActionId", item.action.id]
+      : item.type === "CONNECTION_REQUEST" ? ["connectionRequestId", item.request.id]
       : item.type === "GITHUB_CHANGE" ? ["githubChangeId", item.change.id]
       : item.type === "WEBFLOW_CHANGE" ? ["webflowChangeId", item.change.id] : ["wordpressChangeId", item.change.id]
     const said = sent.find(row => String(row["business_id"]) === item.business.id && refs(row["message"]).some(d => d["type"] === item.type && d["id"] === id))

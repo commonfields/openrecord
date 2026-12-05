@@ -3027,6 +3027,10 @@ fn decisions(s: &App, t: &Theme, i: usize, refs: &[chat::DecisionRef]) -> Vec<El
     for r in refs {
         let key = r.key();
         let Some(d) = s.decisions.iter().find(|d| d.key == key) else { continue };
+        if let crate::decisions::Act::Connect { channel, .. } = &d.act {
+            out.push(connect_card(s, t, i, d, channel));
+            continue;
+        }
         let busy = s.deciding.as_deref() == Some(key.as_str());
         let here = s.decision.as_deref() == Some(key.as_str());
         // Kind, title, then what it is about: three steps of the type scale,
@@ -3104,6 +3108,123 @@ fn decisions(s: &App, t: &Theme, i: usize, refs: &[chat::DecisionRef]) -> Vec<El
         out.push(shadows(c.child(actions), &t.card_shadow));
     }
     out
+}
+
+/// A card asking to connect what the agent needs: the service's own mark, what it
+/// is for, and the connection itself. A key is typed into the card's hidden field
+/// and saved through the same call as Channels, so it shows there as connected and
+/// never enters the chat; a Google, Meta or LinkedIn account signs in from here.
+fn connect_card(s: &App, t: &Theme, i: usize, d: &crate::decisions::Decision, channel: &str) -> El {
+    use crate::channel_setup::Kind;
+    use crate::ui::widgets::{Variant, button};
+    let key = d.key.clone();
+    let kind = Kind::from_key(channel);
+    let keyed = kind.is_some_and(Kind::keyed);
+    let busy = s.deciding.as_deref() == Some(key.as_str()) || s.connecting.as_deref() == Some(key.as_str());
+    let signing_in = s.connect_signin.as_ref().is_some_and(|(k, _)| k == &key);
+    let mark_key = match channel {
+        "google" => "ga4",
+        "revenue" => "stripe",
+        "github_data" => "github",
+        other => other,
+    };
+    let logo = if crate::channel_marks::for_channel(mark_key).is_some() {
+        crate::ui::channels::mark(t, mark_key, 44.0)
+    } else {
+        let initial = d.title.trim_start_matches("Connect ").chars().next().unwrap_or('?').to_uppercase().to_string();
+        shadows(row().size(44.0, 44.0).radius(8.0).center().fill(t.foreground).child(label(initial, type_::SM_MEDIUM, t.background)), &t.control_shadow)
+    };
+    let (decline_d, open) = (d.clone(), (key.clone(), channel.to_string()));
+    let later = button(t, &format!("connect-later-{i}-{key}"), "Not now", Variant::Outline);
+    let later = if busy { later.opacity(0.5) } else { later.on_press(move |s: &mut App| {
+        s.deciding = Some(decline_d.key.clone());
+        s.net.decide(decline_d.clone(), false, None, None);
+    }) };
+    let connect = button(t, &format!("connect-{i}-{key}-go"), if signing_in { "Waiting for sign-in…" } else if busy { "Connecting…" } else { "Connect" }, Variant::Primary);
+    let go = open.clone();
+    let connect = if busy { connect.opacity(0.5) } else { connect.on_press(move |s: &mut App| s.connect_from_card(&go.0, &go.1)) };
+    let head = row()
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .child(logo)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(d.title.clone(), type_::SM_MEDIUM, t.foreground).wrap())
+                .children((!d.summary.is_empty()).then(|| label(d.summary.clone(), type_::SM_13, t.muted_foreground).wrap().max_lines(2))),
+        );
+    // What the card asks for, and where to get it.
+    let help = match &d.act {
+        crate::decisions::Act::Connect { help: Some((url, example)), .. } => Some((url.clone(), example.clone())),
+        _ => None,
+    };
+    let fields: Vec<(usize, String)> = match kind {
+        _ if !keyed => Vec::new(),
+        Some(Kind::WordPress) => vec![(1, "Site address, https://…".into()), (2, "WordPress username".into()), (0, "Application password".into())],
+        Some(Kind::Stripe) => vec![(0, "Restricted key, rk_live_…".into())],
+        Some(Kind::Webflow) => vec![(0, "Site API token".into())],
+        _ => vec![(0, help.as_ref().map(|(_, e)| e.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| "API key".into()))],
+    };
+    let blank = [rune::TextEdit::new("").secure(), rune::TextEdit::new(""), rune::TextEdit::new("")];
+    let edits = s.connect_fields.get(&key).unwrap_or(&blank);
+    // Each service's own key page; WordPress's lives on the person's own site.
+    let get_key: Option<(&str, String)> = match kind {
+        Some(Kind::Stripe) => Some(("Get a key", "https://dashboard.stripe.com/apikeys".into())),
+        Some(Kind::Webflow) => Some(("Where to find it", "https://developers.webflow.com/data/reference/site-token".into())),
+        Some(Kind::WordPress) => {
+            let site = edits[1].text.trim().trim_end_matches('/').to_string();
+            let site = if site.is_empty() || site.starts_with("http") { site } else { format!("https://{site}") };
+            Some(("Get a password", if site.is_empty() { "https://wordpress.org/documentation/article/application-passwords/".into() } else { format!("{site}/wp-admin/profile.php#application-passwords-section") }))
+        }
+        _ if keyed => help.map(|(u, _)| ("Get a key", u)).filter(|(_, u)| !u.is_empty()),
+        _ => None,
+    };
+    let mut c = col()
+        .key(format!("connect-{i}-{key}"))
+        .w_full()
+        .max_w(560.0)
+        .padding(14.0)
+        .gap(12.0)
+        .radius(12.0)
+        .border(1.0, t.border)
+        .fill(t.card)
+        .role("group")
+        .label("Connection needed")
+        .transition(chip_in_t())
+        .child(head);
+    for (slot, placeholder) in fields {
+        let (k, submit) = (key.clone(), open.clone());
+        let input = text_input(&edits[slot], type_::SM)
+            .key(format!("connect-field-{i}-{slot}-{key}"))
+            .placeholder(placeholder.clone(), t.muted_foreground)
+            .label(placeholder)
+            .w_full()
+            .color(t.foreground)
+            .on_edit(move |s: &mut App| &mut s.card_fields(&k)[slot])
+            .on_submit(move |s: &mut App, _| s.connect_from_card(&submit.0, &submit.1));
+        c = c.child(shadows(row().w_full().h(36.0).px(12.0).radius(8.0).center_y().fill(t.control).child(input), &t.control_shadow));
+    }
+    if keyed {
+        c = c.child(label("Saved privately to Channels. It never appears in the chat.", type_::XS, t.muted_foreground.alpha(0.8)).wrap());
+    }
+    if let Some((k, e)) = &s.connect_error {
+        if k == &key {
+            c = c.child(label(e.clone(), type_::SM_13, t.wrong).wrap().live_region(LiveRegion::Polite));
+        }
+    }
+    // One action row on every card: the key's page on the left, the answer on the right.
+    let mut bar = row().w_full().gap(8.0).center_y();
+    bar = match get_key {
+        Some((text, url)) => bar.child(button(t, &format!("connect-help-{i}-{key}"), text, Variant::Ghost).on_press_tx(move |_s: &mut App, tx| {
+            let _ = tx.open_url(&url);
+        })),
+        None => bar,
+    };
+    c = c.child(bar.child(el().grow(1.0)).child(later).child(connect));
+    shadows(c, &t.card_shadow)
 }
 
 fn chip_in_t() -> Transition {

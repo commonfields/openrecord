@@ -182,6 +182,32 @@ suite("research (disposable PostgreSQL)", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM research_seen_keys WHERE business_id=$1", [b.businessId])).rows[0].n).toBe(0)
   })
 
+  it("asks to connect missing sources with chat cards and settles them", async () => {
+    const a = await fixture()
+    const { settleRequest, settleProvider } = await import("../connection-requests.js")
+    const { pendingDecisions } = await import("../decision-routes.js")
+    const ask = { connections: [{ channel: "revenue", purpose: "To pull last month's revenue" }, { channel: "apollo", purpose: "To find decision makers at target accounts" }] }
+    const first = await tool(a.ctx, "request_connection", ask)
+    expect(first.right.decisions).toHaveLength(2)
+    expect(first.right.decisions.every((d: { type: string }) => d.type === "CONNECTION_REQUEST")).toBe(true)
+    const again = await tool(a.ctx, "request_connection", ask)
+    expect(again.right.decisions.map((d: { id: string }) => d.id)).toEqual(first.right.decisions.map((d: { id: string }) => d.id))
+    expect((await tool(a.ctx, "request_connection", { connections: [{ channel: "myspace", purpose: "To read old posts" }] })).right.data.status).toBe("INVALID_INPUT")
+    const run = (e: unknown) => Effect.runPromise(Effect.provide(e as never, layer) as Effect.Effect<any>)
+    const listed = await run(pendingDecisions(a.accountId, a.userId))
+    expect(listed.filter((d: { type: string }) => d.type === "CONNECTION_REQUEST").map((d: { request: { name: string; key: unknown } }) => [d.request.name, d.request.key !== null]))
+      .toEqual(expect.arrayContaining([["Stripe", false], ["Apollo", true]]))
+    const [stripe, apollo] = first.right.decisions.map((d: { id: string }) => d.id)
+    expect(await run(settleRequest({ accountId: a.accountId, businessId: a.businessId }, stripe, false, "Not now"))).toBe(true)
+    expect(await run(settleRequest({ accountId: a.accountId, businessId: a.businessId }, stripe, true, null))).toBe(false)
+    await run(settleProvider({ accountId: a.accountId, businessId: a.businessId }, "apollo"))
+    const rows = (await pool.query("SELECT id::text, status FROM agent_connection_requests WHERE business_id=$1 ORDER BY status", [a.businessId])).rows
+    expect(Object.fromEntries(rows.map(r => [r.id, r.status]))).toEqual({ [stripe]: "DECLINED", [apollo]: "CONNECTED" })
+    const feedback = (await pool.query("SELECT item_id::text, verdict, title FROM decision_feedback WHERE business_id=$1 AND kind='CONNECTION_REQUEST' ORDER BY title", [a.businessId])).rows
+    expect(feedback).toEqual([{ item_id: apollo, verdict: "APPROVED", title: "Connect Apollo" }, { item_id: stripe, verdict: "REJECTED", title: "Connect Stripe" }])
+    expect((await run(pendingDecisions(a.accountId, a.userId))).some((d: { type: string }) => d.type === "CONNECTION_REQUEST")).toBe(false)
+  })
+
   it("declares the native research tools, with only run_research saving evidence, and no outside-service tools", () => {
     const names = agentDeclarations.map(d => d.name)
     for (const n of ["cross_source_marketing_investigation", "find_research_capabilities", "run_research", "read_research_evidence", "research_timeline"]) expect(names).toContain(n)

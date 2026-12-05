@@ -736,6 +736,13 @@ pub struct App {
     pub deciding: Option<String>,
     /// Why the last decision call failed, for the decision it was about.
     pub decision_error: Option<(String, String)>,
+    /// What the person typed into a connection card, per card: key, site, username.
+    pub connect_fields: std::collections::HashMap<String, [TextEdit; 3]>,
+    /// The card whose connection is being saved, and the one waiting on a sign-in.
+    pub connecting: Option<String>,
+    pub connect_signin: Option<(String, String)>,
+    /// Why a card's connection failed, for that card.
+    pub connect_error: Option<(String, String)>,
     /// Re-check measurement models, loaded when a re-check is opened.
     pub models: Load<Vec<String>>,
     pub model: Option<String>,
@@ -970,6 +977,10 @@ impl App {
             declining: false,
             decline_reason: TextEdit::new(""),
             deciding: None,
+            connect_fields: std::collections::HashMap::new(),
+            connecting: None,
+            connect_signin: None,
+            connect_error: None,
             decision_error: None,
             models: Load::Idle,
             model: None,
@@ -3319,6 +3330,22 @@ impl App {
 
     /// Applies the replies that have landed; true when anything changed.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
+        if let Some((key, channel)) = self.connect_signin.clone() {
+            match crate::native_preview::authorization_result() {
+                0 => tx.wake_after(std::time::Duration::from_millis(500)),
+                result => {
+                    self.connect_signin = None;
+                    self.connecting = None;
+                    if result < 0 {
+                        self.connect_error = Some((key, "Sign-in did not finish. Try Connect again.".into()));
+                    } else {
+                        self.settle_connection(&channel);
+                        self.refresh();
+                    }
+                    return true;
+                }
+            }
+        }
         if self.channel_setup.as_ref().is_some_and(|p| p.authorizing) {
             match crate::native_preview::authorization_result() {
                 0 => tx.wake_after(std::time::Duration::from_millis(500)),
@@ -3526,6 +3553,42 @@ impl App {
                 self.dispatch(m, tx);
             }
         }
+    }
+
+    /// Settles every open connection card for a channel the person just connected.
+    pub fn settle_connection(&mut self, channel: &str) {
+        let open: Vec<crate::decisions::Decision> = self.decisions.iter().filter(|d| matches!(&d.act, crate::decisions::Act::Connect { channel: c, .. } if c == channel)).cloned().collect();
+        for d in open {
+            self.net.decide(d, true, None, None);
+        }
+    }
+
+    /// The fields of one connection card, made on first use; the key field hides what is typed.
+    pub fn card_fields(&mut self, key: &str) -> &mut [TextEdit; 3] {
+        self.connect_fields.entry(key.to_string()).or_insert_with(|| [TextEdit::new("").secure(), TextEdit::new(""), TextEdit::new("")])
+    }
+
+    /// Connects from the card itself: saves the typed key through the same call as
+    /// Channels, or starts the service's sign-in. Nothing typed goes into the chat.
+    pub fn connect_from_card(&mut self, key: &str, channel: &str) {
+        let (Some(kind), Some(business)) = (crate::channel_setup::Kind::from_key(channel), self.active.clone()) else { return };
+        if self.connecting.is_some() {
+            return;
+        }
+        let action = if kind.keyed() {
+            let [secret, site, username] = self.card_fields(key);
+            let (secret, site, username) = (secret.text.trim().to_string(), site.text.trim().to_string(), username.text.trim().to_string());
+            if secret.is_empty() || (kind == crate::channel_setup::Kind::WordPress && (site.is_empty() || username.is_empty())) {
+                self.connect_error = Some((key.to_string(), "Fill in every field first.".into()));
+                return;
+            }
+            crate::channel_setup::Action::Save { site, username, secret }
+        } else {
+            crate::channel_setup::Action::Authorize
+        };
+        self.connect_error = None;
+        self.connecting = Some(key.to_string());
+        self.net.card_connect(key.to_string(), channel.to_string(), business, kind, action);
     }
 
     /// Approves a decision from the chat card that shows it.
@@ -4052,6 +4115,31 @@ impl App {
                 let result = self.failed(result);
                 if let Some(p) = &mut self.channel_setup {
                     if p.generation == generation { p.loaded = to_load(result); }
+                }
+                // A chat that asked for this connection goes on once it is made.
+                let made = self.channel_setup.as_ref().filter(|p| p.generation == generation && p.loaded.ready().is_some_and(|d| d.connected)).map(|p| p.kind.key().to_string());
+                if let Some(channel) = made {
+                    self.settle_connection(&channel);
+                }
+            },
+            Reply::CardConnect { key, channel, result } => {
+                let safe_error = result.as_ref().err().map(crate::channel_setup::error_message);
+                match self.failed(result) {
+                    Ok(crate::channel_setup::Outcome::Authorize(url)) => {
+                        self.connect_signin = Some((key, channel));
+                        crate::native_preview::authorize(&url);
+                        tx.wake_after(std::time::Duration::from_millis(500));
+                    }
+                    Ok(_) => {
+                        self.connecting = None;
+                        self.connect_fields.remove(&key);
+                        self.settle_connection(&channel);
+                        self.refresh();
+                    }
+                    Err(_) => {
+                        self.connecting = None;
+                        self.connect_error = Some((key, safe_error.unwrap_or_else(|| "Couldn't connect. Check the key and try again.".into())));
+                    }
                 }
             },
             Reply::ChannelAction { generation, result } => {

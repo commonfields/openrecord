@@ -31,6 +31,7 @@ import { clientToken, prepare, scrub, send, type CallFailure } from "./http.js"
 import { balanceOf, budgetOf, finishCall, platformServes, setBudget, priceOf, recentCalls, route, spendSince, startCall, usd, type CredentialSource } from "./metering.js"
 import { CONNECTABLE, provider as providerOf } from "./providers.js"
 import type { AnyEndpoint, Provider } from "./types.js"
+import { settleProvider } from "../../connection-requests.js"
 
 export const ENDPOINTS: ReadonlyArray<AnyEndpoint> = [...SEARCH_PRODUCT_ENDPOINTS, ...GTM_ENDPOINTS, ...SOCIAL_ENDPOINTS, ...SIGNAL_ENDPOINTS, ...AUDIENCE_ENDPOINTS, ...PUBLIC_ENDPOINTS, ...ACCOUNT_ENDPOINTS, ...CONNECTED_GOOGLE_ENDPOINTS, ...META_ENDPOINTS, ...BLUESKY_ENDPOINTS, ...WIKI_MORE, ...SEO_ENDPOINTS, ...CRM_ENDPOINTS, ...BUSINESS_ENDPOINTS, ...GENERATED_ENDPOINTS]
 const context = (businessId: string, providerId: string) => `research:${businessId}:${providerId}`
@@ -241,6 +242,8 @@ export const researchConnectionsApi = (withSession: WithSession) => {
         ON CONFLICT (business_id, provider) DO UPDATE SET credential_ciphertext = EXCLUDED.credential_ciphertext, credential_hint = EXCLUDED.credential_hint, status = 'ACTIVE',
           connected_by_user_id = EXCLUDED.connected_by_user_id, connected_at = now(), revoked_at = NULL WHERE research_connections.account_id = EXCLUDED.account_id`
       clearCredentialTokens(businessId, p.id)
+      // A chat that asked for this key goes on.
+      yield* settleProvider({ accountId: session.accountId, businessId }, p.id).pipe(Effect.catchAllCause(() => Effect.void))
       return yield* json(200, yield* listConnections(businessId))
     }))),
     HttpRouter.del("/api/businesses/:id/research-connections/:provider", client((session, businessId, providerId) => Effect.gen(function*() {

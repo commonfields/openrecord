@@ -118,6 +118,8 @@ pub enum Reply {
     /// An artifact's preview could not be opened; what to tell the person.
     ChannelDetail { generation: u64, result: ApiResult<crate::channel_setup::Detail> },
     ChannelAction { generation: u64, result: ApiResult<crate::channel_setup::Outcome> },
+    /// A connection made from a chat card: a saved key, or the sign-in page to open.
+    CardConnect { key: String, channel: String, result: ApiResult<crate::channel_setup::Outcome> },
     Artifact { business: String, id: String, version: Option<u32>, result: ApiResult<crate::artifacts::Artifact> },
     Diff { business: String, id: String, result: ApiResult<(u32, u32, Vec<crate::changes::Line>)> },
     /// A business's follow-up policy (read, or as a change left it).
@@ -585,6 +587,9 @@ impl Net {
     }
     pub fn channel_action(&self, generation: u64, business: String, kind: crate::channel_setup::Kind, action: crate::channel_setup::Action) {
         self.spawn(move |c, send| send(Reply::ChannelAction { generation, result: c.channel_action(&business, kind, action) }));
+    }
+    pub fn card_connect(&self, key: String, channel: String, business: String, kind: crate::channel_setup::Kind, action: crate::channel_setup::Action) {
+        self.spawn(move |c, send| send(Reply::CardConnect { key, channel, result: c.channel_action(&business, kind, action) }));
     }
     pub fn artifact(&self, business: String, id: String, version: Option<u32>) {
         self.spawn(move |c, send| {

@@ -168,6 +168,7 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("signin", fixtures::signin),
     ("agent", fixtures::agent),
+    ("agent-connect", fixtures::agent_connect),
     ("agent-artifact", fixtures::agent_artifact),
     ("agent-report-table", fixtures::agent_report_table),
     ("side-browser", fixtures::side_browser),

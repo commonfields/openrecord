@@ -1285,6 +1285,10 @@ impl Client {
     pub fn decide(&self, d: &Decision, approve: bool, model: Option<&str>, reason: Option<&str>) -> ApiResult<()> {
         let (path, body) = if approve { d.approve_call(model) } else { d.decline_call(reason) };
         self.post::<Value>(&path, body)?;
+        // A connection card records its own answer on the server.
+        if matches!(d.act, crate::decisions::Act::Connect { .. }) {
+            return Ok(());
+        }
         let (path, body) = d.feedback(approve, reason);
         let _ = self.post::<Value>(&path, body);
         Ok(())

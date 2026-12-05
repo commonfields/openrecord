@@ -8,7 +8,7 @@ import { arr, obj, txt, num, ok, none } from "./defs-public.js"
 import type { AnyEndpoint, Parsed, Provider } from "./types.js"
 
 export const AUDIENCE_PROVIDERS: ReadonlyArray<Provider> = [{ id: "tikhub", name: "TikHub", hosts: ["api.tikhub.io"], auth: { kind: "bearer" }, paid: true,
-  connect: { how: "Create a TikHub API token for public follower lists and profiles on X, TikTok and Instagram. Requests are billed to your TikHub balance.", url: "https://user.tikhub.io/dashboard/api", format: /^[\x21-\x7e]{16,400}$/, example: "Your TikHub API token" },
+  connect: { how: "Create a TikHub API token for public follower lists and profiles on X, TikTok and Instagram. Requests are billed to your TikHub balance.", url: "https://user.tikhub.io", format: /^[\x21-\x7e]{16,400}$/, example: "Your TikHub API token" },
   note: "Public follower lists and profiles as returned by TikHub. A list is the platform's own order; private accounts show no bio." }]
 
 export const Follower = Schema.Struct({ platform: Schema.String, handle: Schema.String, name: Schema.NullOr(Schema.String), bio: Schema.NullOr(Schema.String), followers: Schema.NullOr(Schema.Number),

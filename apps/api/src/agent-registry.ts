@@ -35,6 +35,7 @@ import { dispatchWordPress, wordpressDeclarations } from "./wordpress.js"
 import { dispatchWebflow, webflowDeclarations } from "./webflow.js"
 import { dispatchMcpClient, mcpClientDeclarations } from "./mcp-client.js"
 import { decisionFeedbackDeclarations, dispatchDecisionFeedback } from "./decision-feedback.js"
+import { connectionDeclarations, ConnectionInput, requestConnection } from "./connection-requests.js"
 import { capabilitySignalDeclarations, dispatchCapabilitySignal } from "./capability-signals.js"
 import { campaignDraftDeclarations, draftMarketingCampaign } from "./campaign-agent.js"
 import { campaignRunDeclarations, dispatchCampaignRun } from "./campaign-engine.js"
@@ -137,6 +138,9 @@ export const AGENT_TOOL_SPECS: ReadonlyArray<AgentToolSpec> = [
   // Notes about OpenRecord's own tools: a request for a missing capability, or a poor result. Each call is its own note.
   ...capabilitySignalDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "record", replay: "deduplicated", scope: "general",
     run: (ctx, args) => dispatchCapabilitySignal(ctx, declaration.name, args) })),
+  // A card asking the person to connect what a task needs; the key never passes through the chat.
+  ...connectionDeclarations.map((declaration): AgentToolSpec => ({ declaration, effect: "record", replay: "deduplicated", scope: "general",
+    run: (ctx, args) => Effect.flatMap(Schema.decodeUnknown(ConnectionInput)(args).pipe(Effect.mapError(() => new AgentInvalidInput({ tool: "request_connection" }))), i => requestConnection(ctx, i)) })),
   ...decisionFeedbackDeclarations.map((declaration): AgentToolSpec => ({ declaration,
     effect: declaration.name === "record_outcome_note" ? "record" : "read", replay: declaration.name === "record_outcome_note" ? "deduplicated" : "safe", scope: "general",
     run: (ctx, args) => dispatchDecisionFeedback(ctx, declaration.name, args) })),
@@ -343,7 +347,7 @@ export const isRunFailure = (e: unknown): e is AgentModelError => e instanceof A
 
 /** Something a person decides on, created by a proposal tool. The chat renders
  * each one as an approval card on the reply that created it. */
-export interface DecisionRef { readonly type: "CAMPAIGN_PUBLICATION" | "CAMPAIGN_REVIEW" | "MARKETING_STRATEGY" | "AGENT_PROPOSAL" | "GROWTH_OPPORTUNITY" | "WORDPRESS_CHANGE" | "WEBFLOW_CHANGE" | "GITHUB_CHANGE" | "ACCOUNT_ACTION"; readonly id: string }
+export interface DecisionRef { readonly type: "CAMPAIGN_PUBLICATION" | "CAMPAIGN_REVIEW" | "MARKETING_STRATEGY" | "AGENT_PROPOSAL" | "GROWTH_OPPORTUNITY" | "WORDPRESS_CHANGE" | "WEBFLOW_CHANGE" | "GITHUB_CHANGE" | "ACCOUNT_ACTION" | "CONNECTION_REQUEST"; readonly id: string }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const decisionRefs = (receipt: Readonly<Record<string, unknown>>): DecisionRef[] => [
   ...(typeof receipt["publicationId"] === "string" && UUID.test(receipt["publicationId"]) ? [{ type: "CAMPAIGN_PUBLICATION" as const, id: receipt["publicationId"] }] : []),

@@ -27,9 +27,14 @@ export type DecisionResumePayload = {
 }
 
 /** Kinds a chat card can carry, other than growth initiatives. */
-export const RESUMED_KINDS = new Set(["CAMPAIGN_PUBLICATION", "CAMPAIGN_REVIEW", "MARKETING_STRATEGY", "AGENT_PROPOSAL", "AGENT_DRAFT", "WORDPRESS_CHANGE", "WEBFLOW_CHANGE", "GITHUB_CHANGE", "ACCOUNT_ACTION"])
+export const RESUMED_KINDS = new Set(["CAMPAIGN_PUBLICATION", "CAMPAIGN_REVIEW", "MARKETING_STRATEGY", "AGENT_PROPOSAL", "AGENT_DRAFT", "WORDPRESS_CHANGE", "WEBFLOW_CHANGE", "GITHUB_CHANGE", "ACCOUNT_ACTION", "CONNECTION_REQUEST"])
 
 const cut = (s: string, n: number) => s.replace(/\s+/g, " ").trim().slice(0, n)
+
+/** What the chat is told after a connection card is answered. */
+export const connectionResumeMessage = (input: { readonly approved: boolean; readonly title: string; readonly reason: string | null }) =>
+  `OpenRecord notice: the person ${input.approved ? "finished" : "declined"} «${cut(input.title, 200)}»` + (input.reason ? ` and said: «${cut(input.reason, 500)}»` : "") + ". " +
+  (input.approved ? "Carry on with the task that needed it: confirm the connection with a read before relying on it, then do the work." : "Go on without it: do what you can, say plainly what stays unknown, and do not ask for it again in the chat.")
 
 /** What the chat is told. The owner's words are quoted as data. */
 export const decisionResumeMessage = (input: { readonly approved: boolean; readonly title: string; readonly reason: string | null }) =>
@@ -69,7 +74,7 @@ export const enqueueDecisionResume = (input: {
   return yield* enqueueAgentWork({
     ...scope, kind: "DECISION_RESUME_WRITE", refId: input.itemId,
     payload: { scope, conversationId: chat.conversationId, kind: input.kind, itemId: input.itemId,
-      message: decisionResumeMessage(input) } satisfies DecisionResumePayload,
+      message: input.kind === "CONNECTION_REQUEST" ? connectionResumeMessage(input) : decisionResumeMessage(input) } satisfies DecisionResumePayload,
   })
 })
 

@@ -17,7 +17,7 @@ use crate::ui::kit;
 use crate::ui::widgets::{Variant, button, failure, ico, label, page_header, skeleton};
 
 /// A service's mark on the web's small tile: muted fill with the control shadow.
-fn mark(t: &Theme, key: &str, size: f32) -> El {
+pub(crate) fn mark(t: &Theme, key: &str, size: f32) -> El {
     let inner = match crate::channel_marks::for_channel(key) {
         Some(i) => rune::icon(i, size * 0.56).color(t.foreground),
         None if key == "profile:EMAIL" => ico(&icons::MAIL, size * 0.5, t.muted_foreground),

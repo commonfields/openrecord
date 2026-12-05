@@ -30,6 +30,9 @@ pub enum Act {
     Acquisition { cost: Option<f64>, blocked: bool },
     /// One re-check, run on a measurement model the person picks.
     Check,
+    /// The agent asked to connect something it needs: a data provider's key or an
+    /// account sign-in, made in the same Channels setup as anywhere else.
+    Connect { channel: String, key: bool, help: Option<(String, String)> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +121,7 @@ impl Decision {
                 json!({ "reviewedPatchSha256": sha, "expectedRevision": revision, "reason": "Approved in the Inbox", "idempotencyKey": crate::api::uuid() }),
             ),
             Act::Account => (format!("/api/businesses/{b}/account-actions/{id}/approve"), json!({})),
+            Act::Connect { .. } => (format!("/api/businesses/{b}/connection-requests/{id}/connected"), json!({})),
             Act::Draft => (format!("/api/businesses/{b}/agent/proposals/{id}/approve"), json!({ "draftOnly": true })),
             Act::Acquisition { cost, .. } => (
                 format!("/api/businesses/{b}/agent/proposals/{id}/approve"),
@@ -155,6 +159,7 @@ impl Decision {
                 (format!("/api/growth/clients/{b}/connected-executions/{id}/cancel"), json!({ "expectedRevision": revision, "reason": why, "idempotencyKey": crate::api::uuid() }))
             }
             Act::Account => (format!("/api/businesses/{b}/account-actions/{id}/reject"), json!({})),
+            Act::Connect { .. } => (format!("/api/businesses/{b}/connection-requests/{id}/decline"), json!({ "reason": reason.unwrap_or_default() })),
             Act::Draft | Act::Acquisition { .. } | Act::Check => (format!("/api/businesses/{b}/agent/proposals/{id}/reject"), json!({})),
         }
     }
@@ -203,7 +208,8 @@ impl Decision {
             (Act::Draft, true) => "Draft accepted.",
             (Act::Acquisition { .. } | Act::Check, true) => "Approved and queued.",
             (Act::Growth { .. }, true) => "Approved. The agent is making it now.",
-            (_, true) => "Approved.",
+            (Act::Connect { .. }, true) => "Connected. The agent is carrying on.",
+            (Act::Connect { .. }, false) => "Skipped. The agent will go on without it.",
             (Act::Growth { .. }, false) => "Declined.",
             (_, false) => "Rejected.",
         }
@@ -536,6 +542,19 @@ pub fn parse(v: &Value) -> Option<Decision> {
                 return None;
             }
         }
+        "CONNECTION_REQUEST" => {
+            let r = v.get("request")?;
+            d.id = s(r, "id");
+            d.label = "Needs a connection".into();
+            d.title = format!("Connect {}", s(r, "name"));
+            d.summary = s(r, "purpose");
+            let help = r.get("key").filter(|k| k.is_object()).map(|k| (s(k, "url"), s(k, "example")));
+            d.act = Act::Connect { channel: s(r, "channel"), key: help.is_some(), help };
+            d.approve = "Connect".into();
+            d.decline = "Not now".into();
+            d.feedback_title = d.title.clone();
+            d.feedback_kind = "CONNECTION_REQUEST";
+        }
         "ACCOUNT_ACTION" => {
             let a = v.get("action")?;
             d.id = s(a, "id");
@@ -694,6 +713,18 @@ mod tests {
 
     fn item(kind: &str, field: &str, body: Value) -> Value {
         json!({ "type": kind, "business": { "id": "b1", "name": "Cueup" }, "createdAt": "2026-11-10T00:00:00Z", field: body })
+    }
+
+    #[test]
+    fn a_connection_request_opens_setup_and_settles_on_the_server() {
+        let d = parse(&item("CONNECTION_REQUEST", "request", json!({ "id": "c1", "channel": "revenue", "name": "Stripe", "purpose": "To pull last month's revenue", "key": null }))).expect("a connection card");
+        assert_eq!(d.act, Act::Connect { channel: "revenue".into(), key: false, help: None });
+        assert_eq!((d.title.as_str(), d.summary.as_str(), d.approve.as_str(), d.decline.as_str()), ("Connect Stripe", "To pull last month's revenue", "Connect", "Not now"));
+        assert_eq!(d.approve_call(None).0, "/api/businesses/b1/connection-requests/c1/connected");
+        assert_eq!(d.decline_call(Some("later")), ("/api/businesses/b1/connection-requests/c1/decline".to_string(), json!({ "reason": "later" })));
+        let keyed = parse(&item("CONNECTION_REQUEST", "request", json!({ "id": "c2", "channel": "apollo", "name": "Apollo", "purpose": "To find buyers", "key": { "how": "Create a key", "url": "https://app.apollo.io", "example": "Your key" } }))).unwrap();
+        assert_eq!(keyed.act, Act::Connect { channel: "apollo".into(), key: true, help: Some(("https://app.apollo.io".into(), "Your key".into())) });
+        assert!(crate::channel_setup::Kind::from_key("apollo").is_some() && crate::channel_setup::Kind::from_key("revenue").is_some(), "every card opens a real setup");
     }
 
     #[test]
